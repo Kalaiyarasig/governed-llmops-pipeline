@@ -47,8 +47,15 @@ jobs:
           if [ -z "$KEY_ID" ] || [ -z "$SECRET" ]; then
             echo "::error::Add repo secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY first"; exit 1
           fi
-          # Safe diagnostics: shape only, never the values.
-          echo "Access key id: length ${#KEY_ID}, starts with ${KEY_ID:0:4} (expect 20, AKIA)"
+          # The two secrets are easy to paste the wrong way round: an access key id
+          # is 20 chars starting AKIA, a secret key is 40 chars. Swap if reversed.
+          if [ "${#KEY_ID}" -eq 40 ] && [ "${#SECRET}" -eq 20 ]; then
+            echo "::warning::AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY look swapped; using them the other way round"
+            TMP=$KEY_ID; KEY_ID=$SECRET; SECRET=$TMP
+          fi
+          # Shape only, never the values.
+          case "$KEY_ID" in AKIA*|ASIA*) PREFIX_OK=yes ;; *) PREFIX_OK=no ;; esac
+          echo "Access key id: length ${#KEY_ID}, AKIA prefix: $PREFIX_OK (expect 20, yes)"
           echo "Secret key: length ${#SECRET} (expect 40)"
           echo "AWS_ACCESS_KEY_ID=$KEY_ID" >> "$GITHUB_ENV"
           echo "AWS_SECRET_ACCESS_KEY=$SECRET" >> "$GITHUB_ENV"
