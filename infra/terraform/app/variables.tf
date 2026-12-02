@@ -13,8 +13,8 @@ variable "aws_region" {
 
 variable "reserved_concurrency" {
   type        = number
-  default     = 10
-  description = "Hard cap on parallel requests: protects the Bedrock bill from abuse."
+  default     = -1
+  description = "Hard cap on parallel requests (protects the Bedrock bill). -1 = no reservation. New AWS accounts have a 10-execution account limit, which blocks any reservation; raise the quota first, then set e.g. 10."
 }
 
 variable "api_rate_limit" {

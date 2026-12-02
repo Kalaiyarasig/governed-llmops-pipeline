@@ -1,6 +1,6 @@
 # One copy of the assistant per environment (staging, prod).
 #   terraform init -backend-config=envs/staging.backend.hcl
-#   terraform apply -var-file=envs/staging.tfvars
+#   terraform apply -var environment=staging
 
 terraform {
   required_version = ">= 1.10"
