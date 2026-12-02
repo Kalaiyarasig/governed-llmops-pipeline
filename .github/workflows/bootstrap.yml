@@ -83,7 +83,8 @@ jobs:
           S=infra/terraform/shared; A=infra/terraform/app
           terraform -chdir=$S init -backend-config=envs/shared.backend.hcl
           terraform -chdir=$S apply -auto-approve \
-            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION"
+            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION" \
+            -var "github_owner_id=${{ github.repository_owner_id }}" -var "github_repo_id=${{ github.repository_id }}"
 
           terraform -chdir=$A init -backend-config=envs/staging.backend.hcl
           terraform -chdir=$A apply -auto-approve -var environment=staging -var hourly_cost_alarm_usd=0.5 -var "aws_region=$AWS_REGION"
@@ -119,5 +120,6 @@ jobs:
           done
           terraform -chdir=$S init -backend-config=envs/shared.backend.hcl
           terraform -chdir=$S destroy -auto-approve \
-            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION"
+            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION" \
+            -var "github_owner_id=${{ github.repository_owner_id }}" -var "github_repo_id=${{ github.repository_id }}"
           echo "Destroyed. The Terraform state bucket is kept; delete it in the S3 console if you want." >> "$GITHUB_STEP_SUMMARY"
