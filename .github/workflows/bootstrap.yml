@@ -86,7 +86,7 @@ jobs:
             -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION"
 
           terraform -chdir=$A init -backend-config=envs/staging.backend.hcl
-          terraform -chdir=$A apply -auto-approve -var environment=staging -var reserved_concurrency=5 -var hourly_cost_alarm_usd=0.5 -var "aws_region=$AWS_REGION"
+          terraform -chdir=$A apply -auto-approve -var environment=staging -var hourly_cost_alarm_usd=0.5 -var "aws_region=$AWS_REGION"
           STG=$(terraform -chdir=$A output -raw api_url)
 
           terraform -chdir=$A init -reconfigure -backend-config=envs/prod.backend.hcl
