@@ -1,0 +1,108 @@
+# One-time setup (and teardown) of the AWS infrastructure from GitHub Actions.
+# Needs repo secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (an IAM user
+# that can create IAM, Lambda, API Gateway, S3, DynamoDB, CloudWatch, SNS and
+# Bedrock resources). After a successful apply, the normal pipeline uses OIDC,
+# so delete these two secrets and deactivate the access key.
+name: Bootstrap infrastructure
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [apply, destroy]
+        default: apply
+      region:
+        default: eu-west-1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap
+  cancel-in-progress: false
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ inputs.region }}
+      AWS_REGION: ${{ inputs.region }}
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+          terraform_wrapper: false
+
+      - name: Check AWS credentials
+        run: |
+          if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+            echo "::error::Add repo secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY first"; exit 1
+          fi
+          aws sts get-caller-identity
+
+      - name: Terraform state bucket
+        run: |
+          ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+          BUCKET="governed-llmops-tfstate-$ACCOUNT"
+          if ! aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
+            aws s3api create-bucket --bucket "$BUCKET" --region "$AWS_REGION" \
+              --create-bucket-configuration LocationConstraint="$AWS_REGION"
+            aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+            aws s3api put-public-access-block --bucket "$BUCKET" --public-access-block-configuration \
+              BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          fi
+          find infra/terraform -name '*.backend.hcl' -exec \
+            sed -i "s/REPLACE-with-your-tf-state-bucket/$BUCKET/; s/eu-west-1/$AWS_REGION/" {} +
+          echo "State bucket: $BUCKET"
+
+      - name: Apply
+        if: inputs.action == 'apply'
+        run: |
+          set -e
+          S=infra/terraform/shared; A=infra/terraform/app
+          terraform -chdir=$S init -backend-config=envs/shared.backend.hcl
+          terraform -chdir=$S apply -auto-approve \
+            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION"
+
+          terraform -chdir=$A init -backend-config=envs/staging.backend.hcl
+          terraform -chdir=$A apply -auto-approve -var environment=staging -var reserved_concurrency=5 -var hourly_cost_alarm_usd=0.5 -var "aws_region=$AWS_REGION"
+          STG=$(terraform -chdir=$A output -raw api_url)
+
+          terraform -chdir=$A init -reconfigure -backend-config=envs/prod.backend.hcl
+          terraform -chdir=$A apply -auto-approve -var environment=prod -var "aws_region=$AWS_REGION"
+          PRD=$(terraform -chdir=$A output -raw api_url)
+
+          {
+            echo "## Infrastructure ready"
+            echo ""
+            echo "Add these as **repository variables** (Settings > Secrets and variables > Actions > Variables):"
+            echo ""
+            echo "| Name | Value |"
+            echo "|---|---|"
+            echo "| AWS_REGION | $AWS_REGION |"
+            echo "| AWS_DEPLOY_ROLE_ARN | $(terraform -chdir=$S output -raw github_deployer_role_arn) |"
+            echo "| AUDIT_BUCKET | $(terraform -chdir=$S output -raw audit_bucket) |"
+            echo "| RELEASE_TABLE | $(terraform -chdir=$S output -raw release_registry_table) |"
+            echo "| STAGING_API_URL | $STG |"
+            echo "| PROD_API_URL | $PRD |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Destroy
+        if: inputs.action == 'destroy'
+        run: |
+          set -e
+          S=infra/terraform/shared; A=infra/terraform/app
+          for env in prod staging; do
+            terraform -chdir=$A init -reconfigure -backend-config=envs/$env.backend.hcl
+            terraform -chdir=$A destroy -auto-approve -var environment=$env -var "aws_region=$AWS_REGION"
+          done
+          terraform -chdir=$S init -backend-config=envs/shared.backend.hcl
+          terraform -chdir=$S destroy -auto-approve \
+            -var "github_repo=${{ github.repository }}" -var "aws_region=$AWS_REGION"
+          echo "Destroyed. The Terraform state bucket is kept; delete it in the S3 console if you want." >> "$GITHUB_STEP_SUMMARY"

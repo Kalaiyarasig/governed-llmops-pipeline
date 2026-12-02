@@ -1,0 +1,80 @@
+# Runs on every pull request. Nothing merges unless tests, the offline
+# safety eval, Terraform checks and (when AWS is configured) the real
+# Bedrock eval gate all pass.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint, unit tests, offline eval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && ruff format --check .
+      - run: pytest -q
+      - name: Offline eval (mock model, safety checks)
+        run: |
+          python -m evals.run_eval --provider mock --out eval-mock.json --summary eval-mock.md
+          cat eval-mock.md >> "$GITHUB_STEP_SUMMARY"
+
+  terraform:
+    name: Terraform fmt + validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.10.5"
+      - run: terraform fmt -check -recursive infra/terraform
+      - name: Validate
+        run: |
+          for stack in shared app; do
+            terraform -chdir=infra/terraform/$stack init -backend=false -input=false
+            terraform -chdir=infra/terraform/$stack validate
+          done
+
+  eval-gate:
+    name: Eval gate (Bedrock)
+    needs: test
+    if: vars.AWS_DEPLOY_ROLE_ARN != '' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC: short-lived AWS credentials, no stored keys
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Fetch prod baseline (what this change must not regress against)
+        run: aws s3 cp "s3://${{ vars.AUDIT_BUCKET }}/baselines/prod.json" baseline.json || echo "No baseline yet"
+      - name: Run eval gate
+        run: |
+          set +e
+          python -m evals.run_eval --provider bedrock --baseline baseline.json \
+            --out eval-report.json --summary eval-summary.md
+          code=$?
+          cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report-pr-${{ github.event.pull_request.number }}
+          path: eval-report.json

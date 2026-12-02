@@ -1,0 +1,144 @@
+# Release pipeline: main -> build -> eval gate -> staging -> human approval
+# -> prod canary (10%) -> promote or auto-rollback -> audit record.
+#
+# Setup (one time):
+#   Repo variables: AWS_REGION, AWS_DEPLOY_ROLE_ARN, AUDIT_BUCKET, RELEASE_TABLE,
+#                   STAGING_API_URL, PROD_API_URL
+#   Environments:   'staging' (no rules) and 'production' (required reviewers = approval step)
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # never kill a deploy half way through a canary
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  build:
+    name: Test and package
+    # Skip until the Bootstrap workflow has run and the repo variables are set.
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check . && pytest -q
+      - run: python -m evals.run_eval --provider mock --out eval-mock.json --summary eval-mock.md
+      - name: Build Lambda package
+        run: GIT_SHA=${{ github.sha }} bash scripts/build_package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lambda-zip
+          path: dist/lambda.zip
+
+  eval-gate:
+    name: Eval gate (Bedrock)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: pip install -r requirements-dev.txt
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: aws s3 cp "s3://${{ vars.AUDIT_BUCKET }}/baselines/prod.json" baseline.json || echo "No baseline yet"
+      - name: Run eval gate
+        run: |
+          set +e
+          python -m evals.run_eval --provider bedrock --baseline baseline.json \
+            --out eval-report.json --summary eval-summary.md
+          code=$?
+          cat eval-summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: eval-report.json
+
+  deploy-staging:
+    name: Deploy to staging
+    needs: eval-gate
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install boto3
+      - uses: actions/download-artifact@v4
+        with:
+          name: lambda-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: eval-report
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: deploy
+        run: |
+          python scripts/deploy_release.py --function policy-assistant-staging \
+            --zip dist/lambda.zip --strategy all-at-once
+      - run: python scripts/smoke_test.py "${{ vars.STAGING_API_URL }}" "${{ github.sha }}"
+      - run: |
+          python scripts/record_release.py --env staging --table "${{ vars.RELEASE_TABLE }}" \
+            --bucket "${{ vars.AUDIT_BUCKET }}" --report eval-report.json \
+            --lambda-version "${{ steps.deploy.outputs.new_version }}" \
+            --previous-version "${{ steps.deploy.outputs.previous_version }}"
+
+  deploy-prod:
+    name: Deploy to prod (canary)
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+    environment: production # pauses here until a reviewer approves
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: pip install boto3
+      - uses: actions/download-artifact@v4
+        with:
+          name: lambda-zip
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: eval-report
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: deploy
+        name: Canary 10% for 5 minutes, then promote or roll back
+        run: |
+          python scripts/deploy_release.py --function policy-assistant-prod \
+            --zip dist/lambda.zip --strategy canary --canary-weight 0.1 --bake-minutes 5 \
+            --alarm policy-assistant-prod-errors --alarm policy-assistant-prod-llm-errors
+      - run: python scripts/smoke_test.py "${{ vars.PROD_API_URL }}" "${{ github.sha }}"
+      - run: |
+          python scripts/record_release.py --env prod --table "${{ vars.RELEASE_TABLE }}" \
+            --bucket "${{ vars.AUDIT_BUCKET }}" --report eval-report.json \
+            --lambda-version "${{ steps.deploy.outputs.new_version }}" \
+            --previous-version "${{ steps.deploy.outputs.previous_version }}"

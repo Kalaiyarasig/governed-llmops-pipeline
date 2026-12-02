@@ -1,0 +1,36 @@
+# One-click rollback: point the 'live' alias back to an earlier Lambda version.
+# Every release record in DynamoDB has previous_lambda_version for this.
+name: Rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, prod]
+        required: true
+      version:
+        description: Lambda version number to roll back to
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment == 'prod' && 'production' || 'staging' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install boto3
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - run: |
+          python scripts/deploy_release.py --function "policy-assistant-${{ inputs.environment }}" \
+            --rollback-to "${{ inputs.version }}"
