@@ -1,0 +1,10 @@
+{
+  "prompt": "policy_assistant/v2",
+  "model_id": "eu.amazon.nova-lite-v1:0",
+  "temperature": 0.0,
+  "max_tokens": 300,
+  "top_k_chunks": 3,
+  "min_retrieval_score": 3.0,
+  "price_per_1k_input_tokens_usd": 0.00006,
+  "price_per_1k_output_tokens_usd": 0.00024
+}
