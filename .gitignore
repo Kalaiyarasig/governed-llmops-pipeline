@@ -1,0 +1,12 @@
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+eval-*.json
+eval-*.md
+baseline.json
+.terraform/
+.terraform.lock.hcl
+*.tfstate*
+infra/terraform/app/.build/
