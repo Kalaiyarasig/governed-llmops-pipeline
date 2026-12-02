@@ -27,6 +27,17 @@ variable "github_repo" {
   description = "owner/repo allowed to assume the deploy role, e.g. Kalaiyarasig/governed-llmops-pipeline"
 }
 
+variable "github_owner_id" {
+  type        = string
+  default     = ""
+  description = "Numeric owner id. Repos created after 15 July 2026 get OIDC subjects like repo:owner@<id>/repo@<id>:..."
+}
+
+variable "github_repo_id" {
+  type    = string
+  default = ""
+}
+
 variable "function_name_prefix" {
   type    = string
   default = "policy-assistant"
@@ -44,6 +55,16 @@ data "aws_partition" "current" {}
 locals {
   account_id  = data.aws_caller_identity.current.account_id
   bucket_name = "${var.function_name_prefix}-audit-${local.account_id}"
+
+  repo_parts = split("/", var.github_repo)
+  # Accept the classic subject and GitHub's immutable subject (owner and repo
+  # ids pinned, so a deleted-and-recreated repo with the same name can't get in).
+  github_subjects = concat(
+    ["repo:${var.github_repo}:*"],
+    var.github_owner_id != "" && var.github_repo_id != "" ? [
+      "repo:${local.repo_parts[0]}@${var.github_owner_id}/${local.repo_parts[1]}@${var.github_repo_id}:*"
+    ] : []
+  )
 }
 
 # ---------- Audit trail ----------
@@ -146,7 +167,7 @@ resource "aws_iam_role" "github_deployer" {
       Action    = "sts:AssumeRoleWithWebIdentity"
       Condition = {
         StringEquals = { "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com" }
-        StringLike   = { "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:*" }
+        StringLike   = { "token.actions.githubusercontent.com:sub" = local.github_subjects }
       }
     }]
   })
