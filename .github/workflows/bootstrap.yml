@@ -26,8 +26,8 @@ jobs:
   terraform:
     runs-on: ubuntu-latest
     env:
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      RAW_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      RAW_SECRET: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: ${{ inputs.region }}
       AWS_REGION: ${{ inputs.region }}
       TF_IN_AUTOMATION: "1"
@@ -41,10 +41,18 @@ jobs:
 
       - name: Check AWS credentials
         run: |
-          if [ -z "$AWS_ACCESS_KEY_ID" ]; then
+          # Strip spaces/newlines that sneak in when pasting secrets.
+          KEY_ID=$(printf '%s' "$RAW_KEY_ID" | tr -d '[:space:]')
+          SECRET=$(printf '%s' "$RAW_SECRET" | tr -d '[:space:]')
+          if [ -z "$KEY_ID" ] || [ -z "$SECRET" ]; then
             echo "::error::Add repo secrets AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY first"; exit 1
           fi
-          aws sts get-caller-identity
+          # Safe diagnostics: shape only, never the values.
+          echo "Access key id: length ${#KEY_ID}, starts with ${KEY_ID:0:4} (expect 20, AKIA)"
+          echo "Secret key: length ${#SECRET} (expect 40)"
+          echo "AWS_ACCESS_KEY_ID=$KEY_ID" >> "$GITHUB_ENV"
+          echo "AWS_SECRET_ACCESS_KEY=$SECRET" >> "$GITHUB_ENV"
+          AWS_ACCESS_KEY_ID=$KEY_ID AWS_SECRET_ACCESS_KEY=$SECRET aws sts get-caller-identity
 
       - name: Terraform state bucket
         run: |
